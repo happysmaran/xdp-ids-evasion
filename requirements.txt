@@ -1,0 +1,7 @@
+numpy
+pandas
+scikit-learn
+dpkt
+scapy
+matplotlib
+pyarrow
