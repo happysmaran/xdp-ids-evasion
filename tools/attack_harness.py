@@ -27,20 +27,30 @@ def load_tree(path):
     return nodes
 
 
-def load_real_flows(paths, cic_class, n_flows):
-    """Pull the n_flows longest recorded flows of cic_class, as ordered
-    (len, iat, dir) triples decoded to real bytes/ns/bit -- the per-packet
-    feature snapshot each row already carries from extract_cic, not an
-    aggregate, so replaying them reproduces the attack's actual pacing."""
+def load_real_flows(paths, cic_class, n_flows, seed=0):
+    """Pull recorded flows of cic_class, as ordered (len, iat, dir) triples
+    decoded to real bytes/ns/bit -- the per-packet feature snapshot each row
+    already carries from extract_cic, not an aggregate, so replaying them
+    reproduces the attack's actual pacing.
+
+    n_flows=None uses every matching flow. An earlier version took only the
+    N longest flows, which is a biased sample (max 44 packets vs. a median
+    of 18 across the full population) and understates variance -- a mean
+    over 8 cherry-picked long flows isn't a claim about the attack class.
+    When n_flows caps the count below the population, flows are a random
+    sample (fixed seed, so a sweep is reproducible run to run), not the
+    longest, so the subset's spread still represents the population's."""
     frames = [pd.read_csv(p) if p.endswith(".csv") else pd.read_parquet(p) for p in paths]
     df = pd.concat(frames, ignore_index=True)
     atk = df[df["cic_label"] == cic_class] if "cic_label" in df else df[df["label"] == 1]
     if atk.empty:
         raise SystemExit(f"no rows matched cic_label == {cic_class!r}")
     grp = atk[KEY_COLS].astype(str).agg("|".join, axis=1)
-    biggest = grp.value_counts().head(n_flows).index
+    group_ids = grp.unique()
+    if n_flows is not None and n_flows < len(group_ids):
+        group_ids = pd.Index(group_ids).to_series().sample(n_flows, random_state=seed).to_numpy()
     flows = []
-    for g in biggest:
+    for g in group_ids:
         f = atk[grp == g].sort_values("ts")
         flows.append({
             "len": (f["len"] / 65536).round().astype(np.int64).to_numpy(),
@@ -83,14 +93,28 @@ def simulate_flow(nodes, real_flow, pad_bytes=0, iat_scale=1.0):
     return evasion_rate, client_bytes / duration_s
 
 
+def mean_ci95(values):
+    """Mean and 95% CI half-width over flows, normal approximation
+    (mean +/- 1.96 * sample_std / sqrt(n)). Flows, not packets, are the
+    independent unit here -- packets within one flow share that flow's
+    state and aren't independent trials -- and with population sizes in
+    the thousands (see load_real_flows) the CLT approximation is fine
+    without resampling."""
+    arr = np.asarray(values, dtype=np.float64)
+    n = len(arr)
+    mean = arr.mean()
+    half_width = 1.96 * arr.std(ddof=1) / np.sqrt(n) if n > 1 else float("nan")
+    return mean, half_width
+
+
 def sweep(nodes, flows, pads, iat_scales):
     rows = []
     for iat_scale in iat_scales:
         for pad in pads:
             results = [simulate_flow(nodes, f, pad, iat_scale) for f in flows]
-            ev = sum(r[0] for r in results) / len(results)
-            tp = sum(r[1] for r in results) / len(results)
-            rows.append((pad, iat_scale, ev, tp))
+            ev_mean, ev_ci = mean_ci95([r[0] for r in results])
+            tp_mean, tp_ci = mean_ci95([r[1] for r in results])
+            rows.append((pad, iat_scale, ev_mean, ev_ci, tp_mean, tp_ci))
     return rows
 
 
@@ -99,7 +123,8 @@ def main():
     ap.add_argument("tree")
     ap.add_argument("data", nargs="+")
     ap.add_argument("--cic-class", default="DoS Slowloris")
-    ap.add_argument("--n-flows", type=int, default=8)
+    ap.add_argument("--n-flows", type=int, default=None,
+                     help="cap on flows to replay (random sample, fixed seed); default: all matching flows")
     args = ap.parse_args()
 
     nodes = load_tree(args.tree)
@@ -109,9 +134,11 @@ def main():
     rows = sweep(nodes, flows,
                  pads=[0, 100, 300, 600, 1000, 1400],
                  iat_scales=[1.0, 2.0, 5.0, 10.0, 20.0])
-    print(f'{"pad":>6} {"iat_scale":>10} {"evasion%":>9} {"B/s":>10}')
-    for pad, iat_scale, ev, tp in rows:
-        print(f"{pad:>6} {iat_scale:>10.1f} {ev:>9.1%} {tp:>10.3f}")
+    print(f'{"pad":>6} {"iat_scale":>10} {"evasion%":>16} {"B/s":>18}')
+    for pad, iat_scale, ev_mean, ev_ci, tp_mean, tp_ci in rows:
+        ev_str = f"{ev_mean:.1%} +/- {ev_ci*100:.1f}"
+        tp_str = f"{tp_mean:.3f} +/- {tp_ci:.3f}"
+        print(f"{pad:>6} {iat_scale:>10.1f} {ev_str:>16} {tp_str:>18}")
 
 
 if __name__ == "__main__":
