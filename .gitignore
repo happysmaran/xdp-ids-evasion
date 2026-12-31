@@ -18,6 +18,11 @@ data/
 *.pcapng
 *.zip
 
+# Corrected CIC-IDS2017 label CSVs (one per day, re-downloadable from the
+# CNS 2022 source) -- same reason as the captures above: a few hundred MB
+# that regenerates on demand, not something a diff should ever show.
+pcap/*.csv
+
 # Stray pipeline outputs if they land outside data/
 *.parquet
 *.tree

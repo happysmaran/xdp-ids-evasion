@@ -16,7 +16,13 @@ LINKTYPE_ETHERNET = 1
 
 def read_packets(path):
     """Yield (ts_ns, saddr, daddr, sport, dport, proto, tot_len) for IPv4 TCP/UDP."""
-    with open(path, "rb") as f:
+    # Default buffering reads this file a record at a time, which is fine on
+    # local disk but, on a network-bridged mount (this repo also runs off a
+    # Windows share over a VM bridge), each small read pays a per-call
+    # round-trip: a day-long pcap went from minutes to not finishing inside a
+    # 3-minute budget. One read call per tens of MB keeps that bridge latency
+    # off the packet-rate critical path regardless of where the file lives.
+    with open(path, "rb", buffering=64 * 1024 * 1024) as f:
         header = f.read(24)
         if len(header) < 24:
             return
