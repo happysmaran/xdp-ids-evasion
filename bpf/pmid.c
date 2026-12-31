@@ -255,6 +255,8 @@ static int cmd_set(const char *what, const char *val)
         c.enforce = v;
     else if (!strcmp(what, "tap"))
         c.tap = v;
+    else if (!strcmp(what, "hysteresis"))
+        c.hysteresis = v;
     else {
         fprintf(stderr, "pmid: unknown setting %s\n", what);
         return 1;
@@ -359,6 +361,7 @@ static void usage(void)
         "  pmid detach IFNAME [NETNS]\n"
         "  pmid load-tree FILE\n"
         "  pmid set enforce|tap 0|1\n"
+        "  pmid set hysteresis N   (consecutive malicious verdicts required to drop; 0 or 1 = today's per-packet behavior)\n"
         "  pmid stats\n"
         "  pmid reset\n"
         "  pmid tap OUT.csv [SECONDS]\n");

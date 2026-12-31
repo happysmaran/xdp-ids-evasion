@@ -89,9 +89,20 @@ static __always_inline int classify(__u32 slot, const __s64 *feat)
 
 /* Shared by both hooks so ingress and egress packets update one flow history,
  * matching the two-way view of a packet capture that training data comes from.
- * Returns the verdict (1 malicious, 0 benign, -1 no verdict) or -2 when the
- * packet is not IPv4 TCP/UDP. */
-static __always_inline int process(void *data, void *data_end, __u32 ingress)
+ * Returns the raw per-packet verdict (1 malicious, 0 benign, -1 no verdict) or
+ * -2 when the packet is not IPv4 TCP/UDP; this is what the tap records and
+ * what validate_tap.py compares against the Python replica, so it is always
+ * the tree's direct output, never adjusted for hysteresis.
+ *
+ * When ready is non-NULL, it is set to whether this flow has now strung
+ * together enough consecutive malicious verdicts to be worth enforcing on
+ * (see config.hysteresis). A single packet's verdict is a weak signal right
+ * at the start of a flow, where the running mean/MAD features are still
+ * degenerate (n=1): measured on CIC-IDS2017 Wednesday, first-packet rows are
+ * 0.3% of traffic but ~79% of false positives. Requiring a short run instead
+ * of one packet trades a few points of detection recall for a large drop in
+ * false drops of ordinary new connections. */
+static __always_inline int process(void *data, void *data_end, __u32 ingress, int *ready)
 {
     __u32 zero = 0;
 
@@ -201,8 +212,19 @@ static __always_inline int process(void *data, void *data_end, __u32 ingress)
     if (verdict >= 0)
         bump(S_CLASSIFIED);
     if (verdict == 1) {
-        st->flagged = 1;
         bump(S_MALICIOUS);
+        if (st->strikes < 255)
+            st->strikes++;
+    } else if (verdict == 0) {
+        st->strikes = 0;
+    }
+    /* verdict == -1 (malformed/empty tree): no information this packet: leave
+     * strikes as they were rather than letting a tree-upload glitch either
+     * reset real progress or build toward one on its own. */
+
+    if (ready) {
+        __u32 need = c->hysteresis ? c->hysteresis : 1;
+        *ready = st->strikes >= need;
     }
 
     if (c->tap) {
@@ -233,18 +255,20 @@ static __always_inline int enforcing(void)
 SEC("xdp")
 int detect(struct xdp_md *ctx)
 {
-    int v = process((void *)(long)ctx->data, (void *)(long)ctx->data_end, 1);
-    if (v == 1 && enforcing()) {
+    int ready = 0;
+    process((void *)(long)ctx->data, (void *)(long)ctx->data_end, 1, &ready);
+    if (ready && enforcing()) {
         bump(S_DROPPED);
         return XDP_DROP;
     }
     return XDP_PASS;
 }
 
-/* XDP has no egress hook, so outbound packets are observed at TC instead. */
+/* XDP has no egress hook, so outbound packets are observed at TC instead.
+ * Egress never drops, so it has no use for the hysteresis-ready flag. */
 SEC("tc")
 int observe_egress(struct __sk_buff *skb)
 {
-    process((void *)(long)skb->data, (void *)(long)skb->data_end, 0);
+    process((void *)(long)skb->data, (void *)(long)skb->data_end, 0, NULL);
     return 0; /* TC_ACT_OK */
 }

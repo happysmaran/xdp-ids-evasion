@@ -50,6 +50,18 @@ def export(clf, used):
     return nodes
 
 
+def int_eval(tree, classes, used, row):
+    """Walk the fitted tree the way the kernel and the replica do: exact-integer
+    comparisons against the floored threshold, never scikit-learn's float32 path.
+    This is the reference export correctness is checked against -- see main()."""
+    i = 0
+    while tree.children_left[i] != -1:
+        f = tree.feature[i]
+        thr = int(np.floor(tree.threshold[i]))
+        i = tree.children_left[i] if row[used[f]] <= thr else tree.children_right[i]
+    return int(classes[int(np.argmax(tree.value[i][0]))])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -89,11 +101,24 @@ def main():
     if len(nodes) > MAX_NODES:
         raise SystemExit(f"tree has {len(nodes)} nodes; kernel slot holds {MAX_NODES}")
 
-    # Guards against export bugs: the walker mirrors the kernel's classify().
-    kernel_pred = np.array([classify(nodes, row) for row in X_all[te].tolist()])
-    mismatch = int((kernel_pred != pred).sum())
+    # Both the kernel and the replica compare features as exact 64-bit integers,
+    # while scikit-learn fits and predicts in float32. The fixed-point (<<16)
+    # nanosecond timing features run past float32's 24-bit mantissa, so a boundary
+    # packet can take a split one way under float32 and the other under exact
+    # integers. The integer tree is what runs in the kernel, so export correctness
+    # is checked against an exact-integer walk of the fitted tree (int_eval), not
+    # against scikit-learn's float32 predict(); rows that only differ from that
+    # float32 prediction are a reported rounding gap, not an export error.
+    rows = X_all[te].tolist()
+    ref = np.array([int_eval(clf.tree_, clf.classes_, used, r) for r in rows])
+    kernel_pred = np.array([classify(nodes, r) for r in rows])
+    mismatch = int((kernel_pred != ref).sum())
     if mismatch:
-        raise SystemExit(f"exported tree disagrees with scikit-learn on {mismatch} rows")
+        raise SystemExit(f"exported tree disagrees with the fitted tree on {mismatch} rows")
+    float32_gap = int((kernel_pred != pred).sum())
+    if float32_gap:
+        print(f"{float32_gap} test row(s) sit on a float32 rounding boundary; "
+              "kernel and replica compare exact integers, so this is not an export error")
 
     with open(args.out, "w") as f:
         f.write("# left right feature threshold value\n")

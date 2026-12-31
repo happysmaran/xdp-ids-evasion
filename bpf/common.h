@@ -56,7 +56,13 @@ struct flow_state {
     __u32 first_src_ip;
     __u16 first_sport;
     __u16 first_dport;
-    __u8 flagged;
+    /* Consecutive malicious verdicts seen so far, reset to 0 by any benign
+     * verdict. A first-packet-of-flow feature vector is statistically
+     * degenerate (mean/MAD collapse to the single sample), which measurably
+     * costs precision: a short run of this counter, not a single packet's
+     * verdict, is what detect() enforces on -- see config.hysteresis. Caps at
+     * 255, which no experiment here comes close to reaching. */
+    __u8 strikes;
     __u8 pad[7];
 };
 
@@ -72,7 +78,10 @@ struct config {
     __u32 active_slot;
     __u32 enforce;     /* 0 = shadow mode: classify and count but never drop */
     __u32 tap;         /* 1 = emit every feature vector for train/serve checks */
-    __u32 pad;
+    /* Consecutive malicious verdicts (flow_state.strikes) required before
+     * detect() will drop a packet. 0 behaves as 1, so an experiment that never
+     * sets this gets today's per-packet behavior unchanged. */
+    __u32 hysteresis;
 };
 
 enum stat_index {

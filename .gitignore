@@ -1,0 +1,28 @@
+# Python virtualenv, recreated by env/setup_fedora.sh
+.venv/
+
+# Python bytecode cache
+__pycache__/
+*.pyc
+
+# Compiled BPF object and control tool, produced by bpf/build.sh
+bpf/detector.bpf.o
+bpf/pmid
+
+# Everything under data/ (captures, extracted features, trained trees, tap dumps)
+# is regenerated from the pipeline and too large to track
+data/
+
+# Raw packet captures and dataset archives kept in the project root
+*.pcap
+*.pcapng
+*.zip
+
+# Stray pipeline outputs if they land outside data/
+*.parquet
+*.tree
+*.tap.csv
+
+# Cross-machine filesystem cruft (this repo moves between macOS, Windows and Linux)
+.DS_Store
+Thumbs.db
